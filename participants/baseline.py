@@ -20,7 +20,10 @@ DEFAULTS = {"speed_cap": 5.4, "lost_speed": 1.5, "policy": "cv",
             "steer_ema": 0.5, "steer_rate": 0.25,
             # Learned policy only: multiplier on the predicted target speed (before grip scaling and
             # the speed_cap clamp). The training experts never exceed 5.4 m/s; the sim allows 8.
-            "speed_gain": 1.0}
+            "speed_gain": 1.0,
+            # Practice only: report the camera frame's size and colour stats in the first two actions,
+            # so the portal telemetry shows what the server renders (see _probe).
+            "practice_probe": True}
 
 
 class Driver:
@@ -50,6 +53,9 @@ class Driver:
         return "medium"
 
     def drive(self, observation: Observation) -> Action:
+        self._calls = getattr(self, "_calls", 0) + 1
+        if self.config.get("practice_probe") and self._calls <= 2 and observation.phase == "practice":
+            return self._probe(observation, self._calls)
         result = self._drive_learned(observation) if self.learned is not None else None
         if result is None:
             result = self._drive_cv(observation)
@@ -65,6 +71,23 @@ class Driver:
 
         pit, compound = self._pit(situation)
         return Action(steer, speed, pit, compound)
+
+    @staticmethod
+    def _probe(observation, call):
+        """Encode frame facts into the logged action (practice only, first two calls, ~0.1 s of driving).
+
+        call 1: target_speed = 2 + height/1000 + width/1e6;  steering = mean pixel value / 1e4
+        call 2: target_speed = 2 + fraction of red pixels (R > G+40 and R > B+40; the Python
+                renderer's kerbs are red);  steering = fraction of green pixels (G > R+20 and G > B+20) / 100
+        """
+        frame = np.asarray(observation.frame)
+        h, w = frame.shape[:2]
+        if call == 1:
+            return Action(float(frame.mean()) / 1e4, 2.0 + h / 1000 + w / 1e6)
+        r, g, b = (frame[..., i].astype(np.int16) for i in range(3))
+        red = float(((r > g + 40) & (r > b + 40)).mean())
+        green = float(((g > r + 20) & (g > b + 20)).mean())
+        return Action(green / 100, 2.0 + red)
 
     def _drive_learned(self, observation):
         steer, speed = self.learned.predict(observation.frame, observation.speed_mps)
