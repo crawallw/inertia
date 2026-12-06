@@ -54,6 +54,7 @@ def rollout(track, *, driver=None, expert_kwargs=None, seed=0, start_s=None, sta
         x0, y0, h0 = geometry.point_at(start_s, start_lateral)
         pose = np.array([[x0, y0, h0 + start_yaw]])
     laps, reason, excursions, off_track, traveled, previous_station, elapsed = 0, "cutoff", 0, False, 0.0, 0.0, 0.0
+    max_excess, max_lateral_frac = -1e9, 0.0
     noise_left, noise_value, expert_left = 0, 0.0, 0
     try:
         state, _ = env.reset(seed=seed, options={"poses": pose})
@@ -110,7 +111,12 @@ def rollout(track, *, driver=None, expert_kwargs=None, seed=0, start_s=None, sta
             length = geometry.length_m
             traveled += (station - previous_station + length / 2) % length - length / 2
             previous_station = station
-            outside = max(wheel_track_excesses(x, y, yaw, project_wheel, geometry.width_at, params)) > 1e-12
+            excess = max(wheel_track_excesses(x, y, yaw, project_wheel, geometry.width_at, params))
+            max_excess = max(max_excess, excess)
+            proj = geometry.project(x, y)
+            right_w, left_w = geometry.width_at(proj.s_m)
+            max_lateral_frac = max(max_lateral_frac, abs(proj.lateral_m) / (left_w if proj.lateral_m > 0 else right_w))
+            outside = excess > 1e-12
             if outside and not off_track:
                 excursions += 1
             off_track = outside
@@ -128,7 +134,8 @@ def rollout(track, *, driver=None, expert_kwargs=None, seed=0, start_s=None, sta
     summary = {"track": track, "seed": seed, "valid": reason == "completed", "reason": reason, "laps": laps,
                "lap_time_s": round(elapsed, 3) if laps else None, "sim_time_s": round(elapsed, 3),
                "track_limit_excursions": excursions, "progress_m": round(traveled, 3),
-               "track_length_m": round(geometry.length_m, 3)}
+               "track_length_m": round(geometry.length_m, 3),
+               "max_wheel_excess_m": round(max_excess, 4), "max_lateral_frac": round(max_lateral_frac, 3)}
     if record:
         rec = {k: np.asarray(v) for k, v in rec.items()}
     return summary, rec

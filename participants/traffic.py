@@ -21,7 +21,8 @@ DEFAULTS = {
     "traffic_gap_lengths": 0.6,     # standstill gap, in car lengths
     "traffic_brake_mps2": 4.0,      # deceleration we plan with (well under the car's limit)
     "traffic_corridor": 1.6,        # in-path if |lateral offset from our path| < corridor * car width
-    "traffic_min_speed": 0.3,       # never command less than this because of traffic
+    "traffic_corridor_stopped": 2.4,  # wider window for cars that are (nearly) stopped, e.g. retired cars
+    "traffic_min_speed": 0.0,       # 0: stop behind a stopped car instead of creeping into it
     "overtake_bias": 0.0,           # rad of steering bias away from a blocking car (0 = off)
     "overtake_range_m": 6.0,
 }
@@ -69,10 +70,13 @@ class TrafficLayer:
             # Lateral offset from where our current steering takes us (bicycle model, wheelbase ~0.57 L).
             wheelbase = 0.57 * length
             path_lat = lon * lon * math.tan(steer) / (2 * wheelbase)
-            if abs(lat - path_lat) > cfg["traffic_corridor"] * width and abs(lat) > cfg["traffic_corridor"] * width:
+            closing = _get(reading, "closing_speed_mps")
+            # A car we close on at about our own speed is (nearly) stopped: give it a wider berth.
+            stopped = ego_speed - max(closing, 0.0) < 1.0 and ego_speed > 0.5
+            corridor = cfg["traffic_corridor_stopped" if stopped else "traffic_corridor"] * width
+            if abs(lat - path_lat) > corridor and abs(lat) > corridor:
                 continue
             gap = lon - length  # centre-to-centre minus two half lengths
-            closing = _get(reading, "closing_speed_mps")
             if blocker is None or gap < blocker[0]:
                 blocker = (gap, length, closing, lat - path_lat, width)
         tick = getattr(observation, "tick", None)

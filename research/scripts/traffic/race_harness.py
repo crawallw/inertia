@@ -73,6 +73,8 @@ def race(job):
     # Opponents ahead of ego on the racing line (or slightly offset), like a grid / a slower car to pass.
     if scenario == "one_ahead":
         offsets = [(4.0, 0.0)]
+    elif scenario == "stopped":  # a retired car parked on the line, slightly off-centre
+        offsets = [(12.0, float(rng.uniform(-0.3, 0.3)))]
     elif scenario == "grid":
         offsets = [(2.5, 0.25), (5.0, -0.25), (7.5, 0.25)]
     else:  # "train": cars in line on the centre
