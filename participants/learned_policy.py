@@ -4,11 +4,41 @@ The checkpoint `inertia.weights.npz` holds float32 tensors with batch norm alrea
 the convolutions, plus a JSON `meta` string describing preprocessing and the layer layout.
 """
 
+import ctypes
 import json
+import os
 from pathlib import Path
 
 import numpy as np
 from numpy.lib.stride_tricks import sliding_window_view
+
+
+# Adapted from the template's participants/pretrained_policy.py (_limit_blas_threads).
+def limit_blas_threads() -> bool:
+    """Run NumPy's bundled OpenBLAS on one thread.
+
+    The official worker imports NumPy before the policy and sets no environment variables, so
+    OPENBLAS_NUM_THREADS is too late. Left alone, OpenBLAS starts one thread per core and our small
+    matrix products fight over a shared machine: practice timed out at 102 ms on the second step.
+    """
+    mode = getattr(os, "RTLD_NOLOAD", None)
+    if mode is None:
+        return False
+    libs = Path(np.__file__).resolve().parents[1] / "numpy.libs"
+    for pattern, symbol in (("libscipy_openblas64_*.so*", "scipy_openblas_set_num_threads64_"),
+                            ("libscipy_openblas*.so*", "scipy_openblas_set_num_threads"),
+                            ("libopenblas64_*.so*", "openblas_set_num_threads64_"),
+                            ("libopenblas*.so*", "openblas_set_num_threads")):
+        for library in libs.glob(pattern):
+            try:
+                setter = getattr(ctypes.CDLL(str(library), mode=mode), symbol)
+            except (OSError, AttributeError):
+                continue
+            setter.argtypes = (ctypes.c_int,)
+            setter.restype = None
+            setter(1)
+            return True
+    return False
 
 CHECKPOINT = "inertia.weights.npz"
 FORMAT = "inertia-cnn-v1"
@@ -62,11 +92,18 @@ class Network:
         p = h // 120
         if p < 1 or h != 120 * p or w != 160 * p:
             raise ValueError(f"unsupported frame shape {frame.shape}")
-        pooled = (frame.astype(np.float32) if p == 1 else
-                  frame.reshape(120, p, 160, p, 3).mean(axis=(1, 3), dtype=np.float32))
         top, bottom, left, right = self.crop
-        x = pooled[top:bottom, left:right]
-        return (x * (1.0 / 255.0) - self.mean) * self.inv_std
+        # Crop before pooling, and pool by summing strided views: ~20x faster than a multi-axis mean.
+        x = frame[top * p:bottom * p, left * p:right * p].astype(np.float32)
+        if p == 2:
+            x = (x[0::2, 0::2] + x[0::2, 1::2]) + (x[1::2, 0::2] + x[1::2, 1::2])
+            scale = self.inv_std * (1.0 / (4 * 255.0))
+        elif p == 1:
+            scale = self.inv_std * (1.0 / 255.0)
+        else:
+            x = x.reshape(bottom - top, p, right - left, p, 3).sum(axis=(1, 3), dtype=np.float32)
+            scale = self.inv_std * (1.0 / (p * p * 255.0))
+        return x * scale - self.mean * self.inv_std
 
     def forward(self, frame: np.ndarray, extra=()) -> np.ndarray:
         x = self.preprocess(frame)  # HWC
@@ -89,6 +126,7 @@ class Network:
 
 class LearnedPolicy:
     def __init__(self, weights_dir: Path):
+        self.blas_single_thread = limit_blas_threads()
         self.meta, weights = load_checkpoint(Path(weights_dir) / CHECKPOINT)
         self.net = Network(self.meta, weights)
         self.steer_index = int(self.meta["steer_index"])
